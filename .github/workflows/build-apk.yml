@@ -42,7 +42,15 @@ jobs:
         run: chmod +x gradlew
 
       - name: Assemble Debug APK
-        run: ./gradlew assembleDebug --console=plain --stacktrace --no-daemon
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --console=plain --no-daemon 2>&1 | tee build.log
+          status=$?
+          if [ $status -ne 0 ]; then
+            echo "=== ERROR SUMMARY ==="
+            grep -nE "e: |FAILURE:|What went wrong|Execution failed|A problem occurred|Could not resolve|Unresolved reference|error:" build.log | tail -n 30 || tail -n 30 build.log
+            exit $status
+          fi
 
       - name: Verify APK output
         run: |
@@ -50,9 +58,12 @@ jobs:
           find . -type f -name "*.apk"
 
       - name: Upload APK artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
-          path: "**/*.apk"
-          if-no-files-found: error
+          path: |
+            **/*.apk
+            build.log
+          if-no-files-found: ignore
           
