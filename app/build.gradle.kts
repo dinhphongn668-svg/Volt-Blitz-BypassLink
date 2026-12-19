@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.linkbypass.app"
+    namespace = "com.ritmada.linkbypass"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.linkbypass.app"
+        applicationId = "com.ritmada.linkbypass"
         minSdk = 24
         targetSdk = 35
         versionCode = 1
@@ -17,6 +17,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            isMinifyEnabled = false
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -46,6 +49,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
