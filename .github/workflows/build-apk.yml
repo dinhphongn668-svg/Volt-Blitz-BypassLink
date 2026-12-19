@@ -44,11 +44,14 @@ jobs:
       - name: Assemble Debug APK
         run: |
           set -o pipefail
-          ./gradlew assembleDebug -x checkDebugAarMetadata --console=plain --no-daemon 2>&1 | tee build.log || {
+          ./gradlew assembleDebug --console=plain --no-daemon 2>&1 | tee build.log || {
             echo "===== KEY ERRORS ====="
-            grep -n -C 8 "Execution failed for task ':app:mapDebugSourceSetPaths'" build.log || tail -n 35 build.log
+            grep -nE "FAILURE:|What went wrong|Execution failed|Could not resolve|Unresolved reference|e: |useAndroidX|checkDebugAarMetadata" build.log | tail -n 35
             exit 1
           }
+
+      - name: Verify APK output
+        run: find app/build/outputs/apk/debug -type f -name "*.apk"
 
       - name: Upload APK artifact
         if: always()
@@ -59,3 +62,4 @@ jobs:
             app/build/outputs/apk/debug/*.apk
             build.log
           if-no-files-found: ignore
+          
