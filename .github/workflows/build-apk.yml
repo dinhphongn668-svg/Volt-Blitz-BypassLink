@@ -44,18 +44,14 @@ jobs:
       - name: Assemble Debug APK
         run: |
           set -o pipefail
-          ./gradlew assembleDebug --console=plain --no-daemon 2>&1 | tee build.log
-          status=$?
-          if [ $status -ne 0 ]; then
-            echo "=== ERROR SUMMARY ==="
-            grep -nE "e: |FAILURE:|What went wrong|Execution failed|A problem occurred|Could not resolve|Unresolved reference|error:" build.log | tail -n 30 || tail -n 30 build.log
-            exit $status
-          fi
+          ./gradlew assembleDebug --console=plain --no-daemon 2>&1 | tee build.log || {
+            echo "===== KEY ERRORS ====="
+            grep -nE "e: |FAILURE:|What went wrong|Execution failed|Could not resolve|Unresolved reference|error:" build.log | tail -n 40
+            exit 1
+          }
 
       - name: Verify APK output
-        run: |
-          echo "=== APK FILES FOUND ==="
-          find . -type f -name "*.apk"
+        run: find . -type f -name "*.apk"
 
       - name: Upload APK artifact
         if: always()
