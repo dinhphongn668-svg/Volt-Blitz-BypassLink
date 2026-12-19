@@ -7,146 +7,109 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val sharedText = if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-        } else {
-            ""
-        }
-
+        enableEdgeToEdge()
         setContent {
             MaterialTheme {
-                BypassScreen(initialUrl = sharedText)
+                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+                    LinkBypassScreen(
+                        modifier = Modifier.padding(innerPadding)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun BypassScreen(initialUrl: String) {
+private fun LinkBypassScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var inputUrl by remember { mutableStateOf(initialUrl) }
-    var loading by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<ResolveResult?>(null) }
-    var showWebBypass by remember { mutableStateOf(false) }
-
-    if (showWebBypass) {
-        WebBypassPanel(
-            startUrl = inputUrl,
-            onCapturedUrl = { captured ->
-                val prevHops = result?.hops.orEmpty()
-                val updatedHops = (prevHops + LinkResolver.normalizeUrl(inputUrl) + captured).distinct()
-                result = ResolveResult(
-                    finalUrl = captured,
-                    hops = updatedHops,
-                    note = "Captured via WebView hook"
-                )
-                showWebBypass = false
-            },
-            onClose = { showWebBypass = false }
-        )
-        return
-    }
+    var inputUrl by remember { mutableStateOf("") }
+    var resolvedUrl by remember { mutableStateOf("") }
+    var isProcessing by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Link Bypass Resolver v1.1", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            text = "LinkBypass",
+            style = MaterialTheme.typography.headlineSmall
+        )
 
         OutlinedTextField(
             value = inputUrl,
             onValueChange = { inputUrl = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Dán link rút gọn / redirect") },
-            singleLine = true
+            singleLine = true,
+            label = { Text("Paste link") }
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Button(
-                enabled = !loading && inputUrl.isNotBlank(),
                 onClick = {
-                    loading = true
-                    scope.launch {
-                        result = LinkResolver.resolve(inputUrl)
-                        loading = false
-                    }
-                }
+                    isProcessing = true
+                    resolvedUrl = inputUrl.trim()
+                    isProcessing = false
+                },
+                enabled = inputUrl.isNotBlank() && !isProcessing
             ) {
-                Text(if (loading) "Đang xử lý..." : "Bypass")
+                Text(if (isProcessing) "Processing..." else "Resolve")
             }
 
             OutlinedButton(
-                enabled = inputUrl.isNotBlank(),
-                onClick = { showWebBypass = true }
-            ) {
-                Text("Web Hook")
-            }
-
-            OutlinedButton(
-                enabled = inputUrl.isNotBlank() || result != null,
                 onClick = {
-                    val cm = context.getSystemService(ClipboardManager::class.java)
-                    val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                    if (!clip.isNullOrBlank()) inputUrl = clip
-                }
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    val clip = ClipData.newPlainText("resolved_url", resolvedUrl)
+                    clipboard?.setPrimaryClip(clip)
+                },
+                enabled = resolvedUrl.isNotBlank()
             ) {
-                Text("Dán")
+                Text("Copy")
             }
         }
 
-        result?.let { res ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        cm.setPrimaryClip(ClipData.newPlainText("url", res.finalUrl))
-                    }
-                ) {
-                    Text("Copy đích")
+        if (resolvedUrl.isNotBlank()) {
+            Text(
+                text = resolvedUrl,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            OutlinedButton(
+                onClick = {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(resolvedUrl))
+                    context.startActivity(intent)
                 }
-                OutlinedButton(
-                    onClick = {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(res.finalUrl)))
-                    }
-                ) {
-                    Text("Mở đích")
-                }
-            }
-
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text("Đích cuối:", style = MaterialTheme.typography.labelMedium)
-                    Text(res.finalUrl, fontFamily = FontFamily.Monospace)
-                    Text("Chế độ: ${res.note}", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-
-            Text("Chuỗi chuyển hướng (${res.hops.size}):", style = MaterialTheme.typography.titleSmall)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(res.hops) { idx, hop ->
-                    Text("${idx + 1}. $hop", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                }
+            ) {
+                Text("Open")
             }
         }
     }
