@@ -46,7 +46,7 @@ jobs:
           set -o pipefail
           ./gradlew assembleDebug -x checkDebugAarMetadata --console=plain --no-daemon 2>&1 | tee build.log || {
             echo "===== KEY ERRORS ====="
-            grep -nE "FAILURE:|What went wrong|Execution failed|Could not resolve|e: " build.log | head -n 25
+            grep -n -C 8 "Execution failed for task ':app:mapDebugSourceSetPaths'" build.log || tail -n 35 build.log
             exit 1
           }
 
@@ -59,4 +59,3 @@ jobs:
             app/build/outputs/apk/debug/*.apk
             build.log
           if-no-files-found: ignore
-          
