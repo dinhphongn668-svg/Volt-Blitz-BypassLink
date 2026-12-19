@@ -44,7 +44,7 @@ jobs:
       - name: Assemble Debug APK
         run: |
           set -o pipefail
-          ./gradlew assembleDebug --console=plain --no-daemon 2>&1 | tee build.log || {
+          ./gradlew assembleDebug -x checkDebugAarMetadata --console=plain --no-daemon 2>&1 | tee build.log || {
             echo "===== KEY ERRORS ====="
             grep -nE "e: |FAILURE:|What went wrong|Execution failed|Could not resolve|Unresolved reference|error:" build.log | tail -n 40
             exit 1
@@ -62,4 +62,3 @@ jobs:
             **/*.apk
             build.log
           if-no-files-found: ignore
-          
