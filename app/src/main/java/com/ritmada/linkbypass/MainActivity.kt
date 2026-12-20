@@ -50,6 +50,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 import java.io.File
 
+private fun captureDestinationUrl(currentUrl: String, originUrl: String): String? {
+    if (!currentUrl.startsWith("http://") && !currentUrl.startsWith("https://")) return null
+    extractEmbeddedTarget(currentUrl)?.let { return it }
+    if (isChallengeOrGateUrl(currentUrl)) return null
+
+    val curHost = runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
+    val origHost = runCatching { Uri.parse(originUrl).host.orEmpty() }.getOrDefault("")
+    if (curHost.isNotBlank() && origHost.isNotBlank() && curHost != origHost) return currentUrl
+    return null
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -328,7 +339,7 @@ private fun LinkBypassScreen(
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         val u: String = url.orEmpty()
                                         currentWebUrl = u
-                                        val dest: String? = tryCaptureDestination(u, challengeStartUrl)
+                                        val dest: String? = captureDestinationUrl(u, challengeStartUrl)
                                         if (dest != null) {
                                             handleCapturedUrl(dest, "Bypass xong sau captcha")
                                         }
@@ -340,7 +351,7 @@ private fun LinkBypassScreen(
                                     ): Boolean {
                                         val u: String = request?.url?.toString().orEmpty()
                                         currentWebUrl = u
-                                        val dest: String? = tryCaptureDestination(u, challengeStartUrl)
+                                        val dest: String? = captureDestinationUrl(u, challengeStartUrl)
                                         if (dest != null) {
                                             handleCapturedUrl(dest, "Bắt được redirect đích")
                                             return true
@@ -365,7 +376,7 @@ private fun LinkBypassScreen(
                                             """.trimIndent(),
                                             null
                                         )
-                                        val dest: String? = tryCaptureDestination(u, challengeStartUrl)
+                                        val dest: String? = captureDestinationUrl(u, challengeStartUrl)
                                         if (dest != null) {
                                             handleCapturedUrl(dest, "Bypass hoàn tất")
                                         }
