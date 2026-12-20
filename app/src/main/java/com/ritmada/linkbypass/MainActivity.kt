@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -47,18 +48,185 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.net.URLDecoder
+
+private const val BYPASS_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+private data class LocalBypassOutcome(
+    val finalUrl: String = "",
+    val status: String = "Sẵn sàng",
+    val needsChallengeWebView: Boolean = false,
+    val startUrlForWebView: String = ""
+)
+
+private fun cleanUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        trimmed
+    } else {
+        "https://$trimmed"
+    }
+}
+
+private fun extractParamTarget(urlStr: String): String? {
+    val uri = runCatching { Uri.parse(urlStr) }.getOrNull() ?: return null
+    val keys = listOf(
+        "url", "target", "redirect", "redirect_url", "r", "u",
+        "dest", "destination", "link", "to", "go", "next", "continue", "return", "data", "q"
+    )
+    for (k in keys) {
+        val raw = uri.getQueryParameter(k)?.trim().orEmpty()
+        if (raw.isEmpty()) continue
+        val decoded = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        if (decoded.startsWith("http://") || decoded.startsWith("https://")) return decoded
+        val b64 = runCatching {
+            String(Base64.decode(raw, Base64.URL_SAFE or Base64.NO_WRAP))
+        }.getOrNull()
+        if (b64 != null && (b64.startsWith("http://") || b64.startsWith("https://"))) return b64
+    }
+    return null
+}
+
+private fun isGateUrl(urlStr: String): Boolean {
+    val lower = urlStr.lowercase()
+    val markers = listOf(
+        "recaptcha", "hcaptcha", "turnstile", "challenges.cloudflare.com",
+        "cdn-cgi/challenge", "aws-waf", "captcha", "verify", "checkpoint",
+        "cf_chl", "interstitial", "antibot", "botcheck"
+    )
+    return markers.any { lower.contains(it) }
+}
 
 private fun captureDestinationUrl(currentUrl: String, originUrl: String): String? {
     if (!currentUrl.startsWith("http://") && !currentUrl.startsWith("https://")) return null
-    extractEmbeddedTarget(currentUrl)?.let { return it }
-    if (isChallengeOrGateUrl(currentUrl)) return null
+    extractParamTarget(currentUrl)?.let { return it }
+    if (isGateUrl(currentUrl)) return null
 
     val curHost = runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
     val origHost = runCatching { Uri.parse(originUrl).host.orEmpty() }.getOrDefault("")
     if (curHost.isNotBlank() && origHost.isNotBlank() && curHost != origHost) return currentUrl
     return null
+}
+
+private suspend fun runAutoBypass(initialUrl: String): LocalBypassOutcome = withContext(Dispatchers.IO) {
+    extractParamTarget(initialUrl)?.let { embedded ->
+        return@withContext LocalBypassOutcome(finalUrl = embedded, status = "Bóc trực tiếp từ tham số link")
+    }
+
+    var current = initialUrl
+    var lastBody = ""
+    val visited = HashSet<String>()
+    var outcome: LocalBypassOutcome? = null
+
+    try {
+        var step = 0
+        while (step < 12 && outcome == null) {
+            if (!visited.add(current)) {
+                outcome = LocalBypassOutcome(
+                    finalUrl = current,
+                    status = "Vòng lặp redirect -> mở WebView",
+                    needsChallengeWebView = true,
+                    startUrlForWebView = current
+                )
+                break
+            }
+            step++
+
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("User-Agent", BYPASS_USER_AGENT)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*")
+            }
+
+            val code: Int
+            val locationHeader: String?
+            val bodyText: String
+            try {
+                code = conn.responseCode
+                locationHeader = if (code in 300..399) conn.getHeaderField("Location") else null
+                bodyText = if (code !in 300..399) {
+                    runCatching {
+                        conn.inputStream.bufferedReader().use { it.readText().take(40_000) }
+                    }.getOrDefault("")
+                } else ""
+            } finally {
+                conn.disconnect()
+            }
+
+            if (code in 300..399) {
+                if (locationHeader.isNullOrBlank()) {
+                    outcome = LocalBypassOutcome(
+                        finalUrl = current,
+                        status = "Dừng ở HTTP $code -> mở WebView",
+                        needsChallengeWebView = true,
+                        startUrlForWebView = current
+                    )
+                } else {
+                    current = runCatching { URI(current).resolve(locationHeader).toString() }.getOrDefault(current)
+                    extractParamTarget(current)?.let { embedded ->
+                        outcome = LocalBypassOutcome(finalUrl = embedded, status = "Bóc đích sau redirect")
+                    }
+                }
+            } else {
+                lastBody = bodyText
+                outcome = inspectHtml(current, lastBody)
+            }
+        }
+
+        outcome ?: inspectHtml(current, lastBody)
+    } catch (_: Exception) {
+        LocalBypassOutcome(
+            status = "HTTP bị chặn/timeout -> mở WebView",
+            needsChallengeWebView = true,
+            startUrlForWebView = current
+        )
+    }
+}
+
+private fun inspectHtml(currentUrl: String, html: String): LocalBypassOutcome {
+    val lower = html.lowercase()
+    val hasCaptcha = isGateUrl(currentUrl) ||
+        lower.contains("g-recaptcha") || lower.contains("h-captcha") ||
+        lower.contains("cf-turnstile") || lower.contains("challenge-platform") ||
+        lower.contains("captcha")
+
+    if (hasCaptcha) {
+        return LocalBypassOutcome(
+            status = "Phát hiện captcha/gate -> mở WebView",
+            needsChallengeWebView = true,
+            startUrlForWebView = currentUrl
+        )
+    }
+
+    val metaMatch = Regex(
+        """http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'\s>]+)""",
+        RegexOption.IGNORE_CASE
+    ).find(html)
+    if (metaMatch != null) {
+        return LocalBypassOutcome(finalUrl = cleanUrl(metaMatch.groupValues[1]), status = "Bóc từ meta refresh")
+    }
+
+    val jsMatch = Regex(
+        """(?:window\.location(?:\.href)?|location\.replace)\s*=?\s*['"](https?://[^'"]+)['"]""",
+        RegexOption.IGNORE_CASE
+    ).find(html)
+    if (jsMatch != null) {
+        return LocalBypassOutcome(finalUrl = jsMatch.groupValues[1], status = "Bóc từ JS redirect")
+    }
+
+    return LocalBypassOutcome(finalUrl = currentUrl, status = "Không có redirect tự động (bấm Captcha UI)")
 }
 
 class MainActivity : ComponentActivity() {
@@ -194,14 +362,14 @@ private fun LinkBypassScreen(
             Button(
                 enabled = !isLoading && inputUrl.isNotBlank(),
                 onClick = {
-                    val raw = normalizeUrl(inputUrl.trim())
+                    val raw = cleanUrl(inputUrl.trim())
                     inputUrl = raw
                     isLoading = true
                     showChallengeView = false
                     resultUrl = ""
                     statusText = "Đang bypass..."
                     scope.launch {
-                        runCatching { bypassAuto(raw) }
+                        runCatching { runAutoBypass(raw) }
                             .onSuccess { outcome ->
                                 resultUrl = outcome.finalUrl
                                 if (outcome.finalUrl.isNotBlank()) pushHistory(outcome.finalUrl)
@@ -225,7 +393,7 @@ private fun LinkBypassScreen(
             OutlinedButton(
                 enabled = inputUrl.isNotBlank(),
                 onClick = {
-                    val raw = normalizeUrl(inputUrl.trim())
+                    val raw = cleanUrl(inputUrl.trim())
                     inputUrl = raw
                     challengeStartUrl = raw
                     currentWebUrl = raw
@@ -275,7 +443,7 @@ private fun LinkBypassScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             val candidate = webViewRef?.url ?: currentWebUrl
-                            if (candidate.isNotBlank() && !isChallengeOrGateUrl(candidate)) {
+                            if (candidate.isNotBlank() && !isGateUrl(candidate)) {
                                 handleCapturedUrl(candidate, "Đã chốt link đích")
                             } else {
                                 statusText = "Vẫn đang ở trang captcha/gate"
@@ -294,24 +462,25 @@ private fun LinkBypassScreen(
                             .height(420.dp),
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                webViewRef = this
+                                val webView = this
+                                webViewRef = webView
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.javaScriptCanOpenWindowsAutomatically = true
                                 settings.setSupportMultipleWindows(true)
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                settings.userAgentString = MOBILE_UA
+                                settings.userAgentString = BYPASS_USER_AGENT
 
                                 CookieManager.getInstance().apply {
                                     setAcceptCookie(true)
-                                    setAcceptThirdPartyCookies(this@apply, true)
+                                    setAcceptThirdPartyCookies(webView, true)
                                 }
 
                                 addJavascriptInterface(object : Any() {
                                     @JavascriptInterface
                                     fun onCandidateUrl(url: String) {
-                                        val clean = normalizeUrl(url)
-                                        if (clean.startsWith("http") && !isChallengeOrGateUrl(clean)) {
+                                        val clean = cleanUrl(url)
+                                        if (clean.startsWith("http") && !isGateUrl(clean)) {
                                             post {
                                                 handleCapturedUrl(clean, "Bắt được link qua JS hook")
                                             }
@@ -327,96 +496,5 @@ private fun LinkBypassScreen(
                                         resultMsg: android.os.Message?
                                     ): Boolean {
                                         val hitUrl = view?.hitTestResult?.extra.orEmpty()
-                                        if (hitUrl.startsWith("http") && !isChallengeOrGateUrl(hitUrl)) {
-                                            handleCapturedUrl(hitUrl, "Bắt được link popup")
-                                            return true
-                                        }
-                                        return false
-                                    }
-                                }
-
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        val u: String = url.orEmpty()
-                                        currentWebUrl = u
-                                        val dest: String? = captureDestinationUrl(u, challengeStartUrl)
-                                        if (dest != null) {
-                                            handleCapturedUrl(dest, "Bypass xong sau captcha")
-                                        }
-                                    }
-
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): Boolean {
-                                        val u: String = request?.url?.toString().orEmpty()
-                                        currentWebUrl = u
-                                        val dest: String? = captureDestinationUrl(u, challengeStartUrl)
-                                        if (dest != null) {
-                                            handleCapturedUrl(dest, "Bắt được redirect đích")
-                                            return true
-                                        }
-                                        return false
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        val u: String = url.orEmpty()
-                                        currentWebUrl = u
-                                        view?.evaluateJavascript(
-                                            """
-                                            (function() {
-                                              const origOpen = window.open;
-                                              window.open = function(u) {
-                                                if (u && typeof BypassBridge !== 'undefined') {
-                                                  BypassBridge.onCandidateUrl(String(u));
-                                                }
-                                                return origOpen.apply(this, arguments);
-                                              };
-                                            })();
-                                            """.trimIndent(),
-                                            null
-                                        )
-                                        val dest: String? = captureDestinationUrl(u, challengeStartUrl)
-                                        if (dest != null) {
-                                            handleCapturedUrl(dest, "Bypass hoàn tất")
-                                        }
-                                    }
-                                }
-                                loadUrl(challengeStartUrl)
-                            }
-                        },
-                        update = { view ->
-                            if (view.url == null && challengeStartUrl.isNotBlank()) {
-                                view.loadUrl(challengeStartUrl)
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
-        if (history.isNotEmpty()) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text("Lịch sử link đích", style = MaterialTheme.typography.titleSmall)
-                    history.forEach { item ->
-                        Text(
-                            text = item,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    resultUrl = item
-                                    copyText("history_url", item, "Đã copy từ lịch sử")
-                                }
-                                .padding(vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
+                                        if (hitUrl.startsWith("http") && !isGateUrl(hitUrl)) {
+                                         
