@@ -3,14 +3,19 @@ package com.ritmada.linkbypass
 import android.annotation.SuppressLint; import android.content.*; import android.graphics.Bitmap; import android.net.Uri; import android.os.Bundle; import android.util.Base64
 import android.webkit.CookieManager; import android.webkit.JavascriptInterface; import android.webkit.WebChromeClient; import android.webkit.WebResourceRequest; import android.webkit.WebSettings; import android.webkit.WebView; import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity; import androidx.activity.compose.*; import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.clickable; import androidx.compose.foundation.layout.*; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.*; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*; import androidx.compose.runtime.*; import androidx.compose.ui.Modifier; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.unit.dp; import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*; import java.io.File; import java.net.HttpURLConnection; import java.net.URI; import java.net.URL; import java.net.URLDecoder
 
 private const val UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 private data class Outcome(val url: String = "", val st: String = "Sẵn sàng", val wv: Boolean = false, val start: String = "")
 private fun cleanUrl(r: String) = r.trim().let { if (it.isEmpty()) "" else if (it.startsWith("http")) it else "https://$it" }
+private fun hostOf(u: String) = runCatching { Uri.parse(u).host.orEmpty().lowercase() }.getOrDefault("")
 private fun isGate(u: String) = listOf("recaptcha","hcaptcha","turnstile","challenges.cloudflare.com","cdn-cgi/challenge","aws-waf","captcha","verify","checkpoint","cf_chl","interstitial","antibot","botcheck").any { u.lowercase().contains(it) }
+private fun isAdOrAsset(u: String): Boolean {
+    val lo = u.lowercase()
+    return listOf("googlesyndication","doubleclick","adservice","analytics","googletagmanager","facebook.net","clarity.ms","fonts.googleapis","gstatic",".css",".js",".png",".jpg",".jpeg",".webp",".gif",".svg",".woff").any { lo.contains(it) }
+}
 private fun paramTarget(u: String): String? {
     val uri = runCatching { Uri.parse(u) }.getOrNull() ?: return null
     for (k in listOf("url","target","redirect","redirect_url","r","u","dest","destination","link","to","go","next","continue","return","data","q")) {
@@ -21,7 +26,7 @@ private fun paramTarget(u: String): String? {
 }
 private fun captureDest(cur: String, orig: String): String? {
     if (!cur.startsWith("http")) return null; paramTarget(cur)?.let { return it }; if (isGate(cur)) return null
-    val ch = runCatching { Uri.parse(cur).host.orEmpty() }.getOrDefault(""); val oh = runCatching { Uri.parse(orig).host.orEmpty() }.getOrDefault("")
+    val ch = hostOf(cur); val oh = hostOf(orig)
     return if (ch.isNotBlank() && oh.isNotBlank() && ch != oh) cur else null
 }
 private fun inspectHtml(u: String, h: String): Outcome {
@@ -70,8 +75,8 @@ private fun Screen(mod: Modifier, initLog: String?, clearLog: () -> Unit) {
         Text("LinkBypass", style = MaterialTheme.typography.headlineSmall)
         if (!log.isNullOrBlank()) Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), Arrangement.spacedBy(8.dp)) { Text(log.orEmpty(), style = MaterialTheme.typography.bodySmall); Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton({ copy(log.orEmpty(), "Đã copy log") }) { Text("Copy log") }; OutlinedButton({ clearLog(); log = null }) { Text("Xóa") } } } }
         OutlinedTextField(inp, { inp = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Link rút gọn / gate") })
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !busy && inp.isNotBlank(), onClick = { val r = cleanUrl(inp); inp = r; busy = true; showWv = false; out = ""; st = "Đang chạy..."; scope.launch { runCatching { bypass(r) }.onSuccess { o -> save(o.url, o.st); if (o.wv) { startUrl = o.start.ifBlank { r }; curUrl = startUrl; showWv = true } }.onFailure { st = "Lỗi: ${it.message}" }; busy = false } }) { Text(if (busy) "..." else "Bypass") }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            Button(enabled = !busy && inp.isNotBlank(), onClick = { val r = cleanUrl(inp); inp = r; busy = true; showWv = false; out = ""; st = "Đang chạy..."; scope.launch { runCatching { bypass(r) }.onSuccess { o -> if (o.url.isNotBlank() && !o.wv) save(o.url, o.st) else st = o.st; if (o.wv) { startUrl = o.start.ifBlank { r }; curUrl = startUrl; showWv = true } }.onFailure { st = "Lỗi: ${it.message}" }; busy = false } }) { Text(if (busy) "..." else "Bypass") }
             OutlinedButton(enabled = inp.isNotBlank(), onClick = { val r = cleanUrl(inp); inp = r; startUrl = r; curUrl = r; showWv = true; st = "WebView" }) { Text("Captcha UI") }
             OutlinedButton(enabled = out.isNotBlank(), onClick = { copy(out, "Đã copy") }) { Text("Copy") }
             OutlinedButton(enabled = out.isNotBlank(), onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(out))) } }) { Text("Mở") }
@@ -81,8 +86,16 @@ private fun Screen(mod: Modifier, initLog: String?, clearLog: () -> Unit) {
         if (showWv && startUrl.isNotBlank()) Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(10.dp), Arrangement.spacedBy(8.dp)) {
                 Text(curUrl.ifBlank { startUrl }, style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button({ val c = wvRef?.url ?: curUrl; if (c.isNotBlank() && !isGate(c)) save(c, "Đã chốt") else st = "Đang ở gate" }) { Text("Chốt URL") }
+                Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                    Button({
+                        val c = wvRef?.url ?: curUrl
+                        when {
+                            c.isBlank() || isGate(c) -> st = "Đang ở gate"
+                            hostOf(c) == hostOf(startUrl) && paramTarget(c) == null -> st = "Vẫn ở link gốc, đi hết bước rồi chốt"
+                            else -> save(c, "Đã chốt")
+                        }
+                    }) { Text("Chốt URL") }
+                    OutlinedButton({ wvRef?.reload() }) { Text("Tải lại") }
                     OutlinedButton({ showWv = false; st = "Đóng" }) { Text("Đóng") }
                 }
                 AndroidView(
@@ -94,6 +107,11 @@ private fun Screen(mod: Modifier, initLog: String?, clearLog: () -> Unit) {
                             addJavascriptInterface(object : Any() { @JavascriptInterface fun onCandidateUrl(u: String) { val x = cleanUrl(u); if (x.startsWith("http") && !isGate(x)) post { save(x, "JS hook") } } }, "BypassBridge")
                             webChromeClient = object : WebChromeClient() { override fun onCreateWindow(v: WebView?, d: Boolean, g: Boolean, m: android.os.Message?): Boolean { val h = v?.hitTestResult?.extra.orEmpty(); return if (h.startsWith("http") && !isGate(h)) { save(h, "Popup"); true } else false } }
                             webViewClient = object : WebViewClient() {
+                                override fun onLoadResource(v: WebView?, u: String?) {
+                                    val x = u.orEmpty()
+                                    if (!x.startsWith("http") || isAdOrAsset(x)) return
+                                    paramTarget(x)?.let { post { save(it, "Param resource") } }
+                                }
                                 override fun onPageStarted(v: WebView?, u: String?, f: Bitmap?) { val x = u.orEmpty(); curUrl = x; captureDest(x, startUrl)?.let { save(it, "Xong") } }
                                 override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean { val x = r?.url?.toString().orEmpty(); curUrl = x; val d = captureDest(x, startUrl); return if (d != null) { save(d, "Redirect"); true } else false }
                                 override fun onPageFinished(v: WebView?, u: String?) { val x = u.orEmpty(); curUrl = x; v?.evaluateJavascript("(function(){const o=window.open;window.open=function(u){if(u&&typeof BypassBridge!=='undefined')BypassBridge.onCandidateUrl(String(u));return o.apply(this,arguments);};})();", null); captureDest(x, startUrl)?.let { save(it, "Hoàn tất") } }
