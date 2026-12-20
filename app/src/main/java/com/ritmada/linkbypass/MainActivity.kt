@@ -111,6 +111,13 @@ private fun LinkBypassScreen(
         if (history.size > 10) history.removeAt(history.lastIndex)
     }
 
+    fun handleCapturedUrl(dest: String, message: String = "Bypass hoàn tất") {
+        resultUrl = dest
+        pushHistory(dest)
+        statusText = message
+        showChallengeView = false
+    }
+
     BackHandler(enabled = showChallengeView) {
         val wv = webViewRef
         if (wv != null && wv.canGoBack()) {
@@ -258,10 +265,7 @@ private fun LinkBypassScreen(
                         Button(onClick = {
                             val candidate = webViewRef?.url ?: currentWebUrl
                             if (candidate.isNotBlank() && !isChallengeOrGateUrl(candidate)) {
-                                resultUrl = candidate
-                                pushHistory(candidate)
-                                statusText = "Đã chốt link đích"
-                                showChallengeView = false
+                                handleCapturedUrl(candidate, "Đã chốt link đích")
                             } else {
                                 statusText = "Vẫn đang ở trang captcha/gate"
                             }
@@ -298,10 +302,7 @@ private fun LinkBypassScreen(
                                         val clean = normalizeUrl(url)
                                         if (clean.startsWith("http") && !isChallengeOrGateUrl(clean)) {
                                             post {
-                                                resultUrl = clean
-                                                pushHistory(clean)
-                                                statusText = "Bắt được link qua JS hook"
-                                                showChallengeView = false
+                                                handleCapturedUrl(clean, "Bắt được link qua JS hook")
                                             }
                                         }
                                     }
@@ -316,10 +317,7 @@ private fun LinkBypassScreen(
                                     ): Boolean {
                                         val hitUrl = view?.hitTestResult?.extra.orEmpty()
                                         if (hitUrl.startsWith("http") && !isChallengeOrGateUrl(hitUrl)) {
-                                            resultUrl = hitUrl
-                                            pushHistory(hitUrl)
-                                            statusText = "Bắt được link popup"
-                                            showChallengeView = false
+                                            handleCapturedUrl(hitUrl, "Bắt được link popup")
                                             return true
                                         }
                                         return false
@@ -328,13 +326,11 @@ private fun LinkBypassScreen(
 
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        val u = url.orEmpty()
+                                        val u: String = url.orEmpty()
                                         currentWebUrl = u
-                                        tryCaptureDestination(u, challengeStartUrl)?.let { dest ->
-                                            resultUrl = dest
-                                            pushHistory(dest)
-                                            statusText = "Bypass xong sau captcha"
-                                            showChallengeView = false
+                                        val dest: String? = tryCaptureDestination(u, challengeStartUrl)
+                                        if (dest != null) {
+                                            handleCapturedUrl(dest, "Bypass xong sau captcha")
                                         }
                                     }
 
@@ -342,20 +338,18 @@ private fun LinkBypassScreen(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): Boolean {
-                                        val u = request?.url?.toString().orEmpty()
+                                        val u: String = request?.url?.toString().orEmpty()
                                         currentWebUrl = u
-                                        tryCaptureDestination(u, challengeStartUrl)?.let { dest ->
-                                            resultUrl = dest
-                                            pushHistory(dest)
-                                            statusText = "Bắt được redirect đích"
-                                            showChallengeView = false
+                                        val dest: String? = tryCaptureDestination(u, challengeStartUrl)
+                                        if (dest != null) {
+                                            handleCapturedUrl(dest, "Bắt được redirect đích")
                                             return true
                                         }
                                         return false
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
-                                        val u = url.orEmpty()
+                                        val u: String = url.orEmpty()
                                         currentWebUrl = u
                                         view?.evaluateJavascript(
                                             """
@@ -371,11 +365,9 @@ private fun LinkBypassScreen(
                                             """.trimIndent(),
                                             null
                                         )
-                                        tryCaptureDestination(u, challengeStartUrl)?.let { dest ->
-                                            resultUrl = dest
-                                            pushHistory(dest)
-                                            statusText = "Bypass hoàn tất"
-                                            showChallengeView = false
+                                        val dest: String? = tryCaptureDestination(u, challengeStartUrl)
+                                        if (dest != null) {
+                                            handleCapturedUrl(dest, "Bypass hoàn tất")
                                         }
                                     }
                                 }
