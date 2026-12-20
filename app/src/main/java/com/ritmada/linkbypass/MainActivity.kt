@@ -97,7 +97,9 @@ suspend fun bypassAuto(initialUrl: String): BypassOutcome = withContext(Dispatch
                 code = conn.responseCode
                 locationHeader = if (code in 300..399) conn.getHeaderField("Location") else null
                 bodyText = if (code !in 300..399) {
-                    runCatching { conn.inputStream.bufferedReader().use { it.readText().take(40_000) } }.getOrDefault("")
+                    runCatching {
+                        conn.inputStream.bufferedReader().use { it.readText().take(40_000) }
+                    }.getOrDefault("")
                 } else ""
             } finally {
                 conn.disconnect()
@@ -107,12 +109,12 @@ suspend fun bypassAuto(initialUrl: String): BypassOutcome = withContext(Dispatch
                 if (locationHeader.isNullOrBlank()) {
                     outcome = BypassOutcome(
                         finalUrl = current,
-                        status = "Dừng ở HTTP $code, mở WebView để xử lý tiếp",
+                        status = "Dừng ở HTTP $code -> mở WebView",
                         needsChallengeWebView = true,
                         startUrlForWebView = current
                     )
                 } else {
-                    current = URI(current).resolve(locationHeader).toString()
+                    current = runCatching { URI(current).resolve(locationHeader).toString() }.getOrDefault(current)
                     extractEmbeddedTarget(current)?.let { embedded ->
                         outcome = BypassOutcome(finalUrl = embedded, status = "Bóc đích sau redirect")
                     }
@@ -126,7 +128,7 @@ suspend fun bypassAuto(initialUrl: String): BypassOutcome = withContext(Dispatch
         outcome ?: inspectHtmlOrChallenge(current, lastBody)
     } catch (_: Exception) {
         BypassOutcome(
-            status = "HTTP bị chặn/timeout -> mở WebView xác minh",
+            status = "HTTP bị chặn/timeout -> mở WebView",
             needsChallengeWebView = true,
             startUrlForWebView = current
         )
@@ -142,21 +144,27 @@ private fun inspectHtmlOrChallenge(currentUrl: String, html: String): BypassOutc
 
     if (hasCaptcha) {
         return BypassOutcome(
-            status = "Phát hiện captcha/gate -> mở WebView tự xác minh",
+            status = "Phát hiện captcha/gate -> mở WebView",
             needsChallengeWebView = true,
             startUrlForWebView = currentUrl
         )
     }
 
-    val metaMatch = Regex("""http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'\s>]+)""", RegexOption.IGNORE_CASE).find(html)
+    val metaMatch = Regex(
+        """http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'\s>]+)""",
+        RegexOption.IGNORE_CASE
+    ).find(html)
     if (metaMatch != null) {
         return BypassOutcome(finalUrl = normalizeUrl(metaMatch.groupValues[1]), status = "Bóc từ meta refresh")
     }
 
-    val jsMatch = Regex("""(?:window\.location(?:\.href)?|location\.replace)\s*=?\s*['"](https?://[^'"]+)['"]""", RegexOption.IGNORE_CASE).find(html)
+    val jsMatch = Regex(
+        """(?:window\.location(?:\.href)?|location\.replace)\s*=?\s*['"](https?://[^'"]+)['"]""",
+        RegexOption.IGNORE_CASE
+    ).find(html)
     if (jsMatch != null) {
         return BypassOutcome(finalUrl = jsMatch.groupValues[1], status = "Bóc từ JS redirect")
     }
 
-    return BypassOutcome(finalUrl = currentUrl, status = "Không thấy redirect tự động (bấm Captcha UI)")
+    return BypassOutcome(finalUrl = currentUrl, status = "Không có redirect tự động (bấm Captcha UI)")
 }
