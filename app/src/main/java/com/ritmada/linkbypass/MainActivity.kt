@@ -2,7 +2,7 @@ package com.ritmada.linkbypass
 
 import android.annotation.SuppressLint; import android.content.*; import android.graphics.Bitmap; import android.net.Uri; import android.os.Bundle; import android.util.Base64
 import android.webkit.*; import androidx.activity.ComponentActivity; import androidx.activity.compose.*; import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.*; import androidx.compose.animation.core.*; import androidx.compose.foundation.*; import androidx.compose.foundation.layout.*; import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.*; import androidx.compose.foundation.*; import androidx.compose.foundation.layout.*; import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*; import androidx.compose.runtime.*; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.unit.dp; import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*; import java.io.File; import java.net.HttpURLConnection; import java.net.URI; import java.net.URL; import java.net.URLDecoder
 
@@ -12,6 +12,7 @@ private fun cleanUrl(r: String) = r.trim().let { if (it.isEmpty()) "" else if (i
 private fun hostOf(u: String) = runCatching { Uri.parse(u).host.orEmpty().lowercase() }.getOrDefault("")
 private fun isGate(u: String) = listOf("recaptcha","hcaptcha","turnstile","challenges.cloudflare.com","cdn-cgi/challenge","aws-waf","captcha","verify","checkpoint","cf_chl","interstitial","antibot","botcheck").any { u.lowercase().contains(it) }
 private fun isNoise(u: String) = listOf("googlesyndication","doubleclick","adservice","analytics","googletagmanager","facebook.net","clarity.ms","fonts.googleapis","gstatic",".css",".js",".png",".jpg",".jpeg",".webp",".gif",".svg",".woff").any { u.lowercase().contains(it) }
+private fun looksLikeExitPath(u: String) = listOf("/go","/out","/unlock","/get","/download","/claim","/redirect","/r/","/u/").any { u.lowercase().contains(it) }
 private fun decodeCandidate(raw: String): String? {
     val d1 = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw).trim()
     if (d1.startsWith("http://") || d1.startsWith("https://")) return d1
@@ -39,7 +40,7 @@ private fun extractFromHtml(cur: String, h: String): String? {
         Regex("""http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'\s>]+)""", RegexOption.IGNORE_CASE),
         Regex("""(?:window\.location(?:\.href)?|location\.replace|location\.assign)\s*=?\s*['"](https?://[^'"]+)['"]""", RegexOption.IGNORE_CASE),
         Regex("""data-(?:url|href|target|redirect)=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE),
-        Regex("""["'](?:url|target|redirect_url|destination|final_url)["']\s*:\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+        Regex("""["'](?:url|target|redirect_url|destination|final_url|redirect)["']\s*:\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
     )
     for (p in patterns) {
         val m = p.find(h)?.groupValues?.getOrNull(1)?.let(::cleanUrl).orEmpty()
@@ -50,7 +51,7 @@ private fun inspectHtml(u: String, h: String): Outcome {
     val lo = h.lowercase()
     extractFromHtml(u, h)?.let { return Outcome(it, "Bóc HTML/JS đích", score = 95) }
     val gate = isGate(u) || listOf("g-recaptcha","h-captcha","cf-turnstile","challenge-platform","captcha").any { lo.contains(it) }
-    return if (gate) Outcome(st = "Captcha/Gate -> WebView", wv = true, start = u, score = 40) else Outcome(st = "Cần xác minh WebView", wv = true, start = u, score = 55)
+    return if (gate) Outcome(st = "Captcha/Gate -> WebView", wv = true, start = u, score = 40) else Outcome(st = "Cần qua gate trong WebView", wv = true, start = u, score = 55)
 }
 private suspend fun bypass(init: String): Outcome = withContext(Dispatchers.IO) {
     paramTarget(init)?.let { return@withContext Outcome(it, "Bóc tham số trực tiếp", score = 100) }
@@ -91,11 +92,7 @@ private fun AppRoot(mod: Modifier, initLog: String?, clearLog: () -> Unit) {
                         Text("Nhập tên để vào LinkBypass", style = MaterialTheme.typography.headlineSmall)
                         Text("Bắt buộc nhập tên trước khi sử dụng; tên sẽ được lưu cho lần sau.", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(value = draftName, onValueChange = { draftName = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Tên của bạn") })
-                        Button(
-                            enabled = draftName.trim().length >= 2,
-                            onClick = { val clean = draftName.trim(); prefs.edit().putString("user_name", clean).apply(); savedName = clean },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Lưu & Vào app") }
+                        Button(enabled = draftName.trim().length >= 2, onClick = { val clean = draftName.trim(); prefs.edit().putString("user_name", clean).apply(); savedName = clean }, modifier = Modifier.fillMaxWidth()) { Text("Lưu & Vào app") }
                     }
                 }
             }
@@ -112,16 +109,46 @@ private fun AppRoot(mod: Modifier, initLog: String?, clearLog: () -> Unit) {
 @Composable
 private fun MainBypassScreen(mod: Modifier, userName: String, initLog: String?, clearLog: () -> Unit, showSettings: Boolean, setShowSettings: (Boolean) -> Unit, onSaveName: (String) -> Unit) {
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
-    var log by remember { mutableStateOf(initLog) }; var inp by remember { mutableStateOf("") }; var out by remember { mutableStateOf("") }; var cand by remember { mutableStateOf("") }
-    var st by remember { mutableStateOf("Sẵn sàng") }; var score by remember { mutableStateOf(0) }; var busy by remember { mutableStateOf(false) }
+    var log by remember { mutableStateOf(initLog) }; var inp by remember { mutableStateOf("") }; var out by remember { mutableStateOf("") }
+    val cands = remember { mutableStateListOf<String>() }; var st by remember { mutableStateOf("Sẵn sàng") }; var score by remember { mutableStateOf(0) }; var busy by remember { mutableStateOf(false) }
     val hist = remember { mutableStateListOf<String>() }; var showWv by remember { mutableStateOf(false) }; var startUrl by remember { mutableStateOf("") }; var curUrl by remember { mutableStateOf("") }; var wvRef by remember { mutableStateOf<WebView?>(null) }
     var settingDraft by remember(showSettings) { mutableStateOf(userName) }
     fun copy(v: String, m: String) { runCatching { ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("u", v)); st = m } }
     fun pushHist(u: String) { if (u.isNotBlank()) { hist.remove(u); hist.add(0, u); if (hist.size > 15) hist.removeAt(hist.lastIndex) } }
-    fun noteCand(u: String) { val x = cleanUrl(u); if (x.startsWith("http") && !isGate(x) && !isNoise(x) && hostOf(x) != hostOf(startUrl)) cand = x }
-    fun commit(u: String, m: String = "Đã chốt") { if (u.isNotBlank()) { pushHist(u); out = u; cand = ""; score = 100; st = m; showWv = false } }
+    fun noteCand(u: String) {
+        val x = paramTarget(u) ?: cleanUrl(u)
+        if (!x.startsWith("http") || isGate(x) || isNoise(x)) return
+        val diffHost = hostOf(x) != hostOf(startUrl) && hostOf(x) != hostOf(inp)
+        if (diffHost || looksLikeExitPath(x)) { cands.remove(x); cands.add(0, x); if (cands.size > 6) cands.removeAt(cands.lastIndex) }
+    }
+    fun commit(u: String, m: String = "Đã chốt") { if (u.isNotBlank()) { pushHist(u); out = u; cands.clear(); score = 100; st = m; showWv = false } }
     BackHandler(showWv || showSettings) { if (showSettings) setShowSettings(false) else if (wvRef?.canGoBack() == true) wvRef?.goBack() else { showWv = false; st = "Đóng WebView" } }
     DisposableEffect(Unit) { onDispose { runCatching { wvRef?.stopLoading(); wvRef?.destroy() }; wvRef = null } }
+    val hookJs = """
+        (function(){
+          if (window.__lbHooked) return; window.__lbHooked = true;
+          const send = (u) => { try { if (u && typeof BypassBridge !== 'undefined') BypassBridge.onCandidateUrl(String(u)); } catch(_){} };
+          const origOpen = window.open; window.open = function(u){ send(u); return origOpen.apply(this, arguments); };
+          const origFetch = window.fetch;
+          if (origFetch) window.fetch = function(){
+            return origFetch.apply(this, arguments).then(async (res) => {
+              try {
+                const ct = res.headers.get('content-type') || '';
+                if (ct.includes('json') || ct.includes('text')) {
+                  const txt = await res.clone().text();
+                  const m = txt.match(/https?:\/\/[^\s"'<>\\]+/g) || [];
+                  m.slice(0, 5).forEach(send);
+                }
+              } catch(_){}
+              return res;
+            });
+          };
+          document.addEventListener('click', (e) => {
+            const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+            if (a && a.href) send(a.href);
+          }, true);
+        })();
+    """.trimIndent()
     Column(mod.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp).animateContentSize(), Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Column { Text("LinkBypass Ultra", style = MaterialTheme.typography.headlineSmall); Text("Xin chào, $userName", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
@@ -144,15 +171,28 @@ private fun MainBypassScreen(mod: Modifier, userName: String, initLog: String?, 
         }
         OutlinedTextField(value = inp, onValueChange = { inp = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(16.dp), label = { Text("Dán link rút gọn / gate / redirect") })
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(enabled = !busy && inp.isNotBlank(), onClick = { val r = cleanUrl(inp); inp = r; busy = true; showWv = false; out = ""; cand = ""; score = 20; st = "Đang dò đa tầng..."; scope.launch { runCatching { bypass(r) }.onSuccess { o -> score = o.score; st = o.st; if (o.url.isNotBlank() && !o.wv) commit(o.url, o.st); if (o.wv) { startUrl = o.start.ifBlank { r }; curUrl = startUrl; showWv = true } }.onFailure { st = "Lỗi: ${it.message}" }; busy = false } }) { Text(if (busy) "Đang dò..." else "Bypass") }
-            OutlinedButton(enabled = inp.isNotBlank(), onClick = { val r = cleanUrl(inp); inp = r; startUrl = r; curUrl = r; cand = ""; showWv = true; st = "WebView" }) { Text("Captcha UI") }
+            Button(enabled = !busy && inp.isNotBlank(), onClick = { val r = cleanUrl(inp); inp = r; busy = true; showWv = false; out = ""; cands.clear(); score = 20; st = "Đang dò đa tầng..."; scope.launch { runCatching { bypass(r) }.onSuccess { o -> score = o.score; st = o.st; if (o.url.isNotBlank() && !o.wv) commit(o.url, o.st); if (o.wv) { startUrl = o.start.ifBlank { r }; curUrl = startUrl; showWv = true } }.onFailure { st = "Lỗi: ${it.message}" }; busy = false } }) { Text(if (busy) "Đang dò..." else "Bypass") }
+            OutlinedButton(enabled = inp.isNotBlank(), onClick = { val r = cleanUrl(inp); inp = r; startUrl = r; curUrl = r; cands.clear(); showWv = true; st = "WebView" }) { Text("Captcha UI") }
             OutlinedButton(enabled = out.isNotBlank(), onClick = { copy(out, "Đã copy") }) { Text("Copy") }
             OutlinedButton(enabled = out.isNotBlank(), onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(out))) } }) { Text("Mở") }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)))
         Text("Trạng thái: $st ($score%)")
         AnimatedVisibility(out.isNotBlank(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) { Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) { Text(out, Modifier.padding(12.dp)) } }
-        AnimatedVisibility(cand.isNotBlank(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) { Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) { Column(Modifier.padding(10.dp), Arrangement.spacedBy(6.dp)) { Text("Ứng viên: $cand", style = MaterialTheme.typography.bodySmall); FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Button(onClick = { commit(cand, "Dùng ứng viên") }) { Text("Dùng") }; OutlinedButton(onClick = { copy(cand, "Đã copy ứng viên") }) { Text("Copy") } } } } }
+        AnimatedVisibility(cands.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(10.dp), Arrangement.spacedBy(6.dp)) {
+                    Text("URL bắt được (${cands.size})", style = MaterialTheme.typography.titleSmall)
+                    cands.forEach { u ->
+                        Text(u, style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth())
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = { commit(u, "Dùng URL bắt") }) { Text("Dùng") }
+                            OutlinedButton(onClick = { copy(u, "Đã copy") }) { Text("Copy") }
+                        }
+                    }
+                }
+            }
+        }
         AnimatedVisibility(showWv && startUrl.isNotBlank(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.padding(10.dp), Arrangement.spacedBy(8.dp)) {
@@ -171,9 +211,9 @@ private fun MainBypassScreen(mod: Modifier, userName: String, initLog: String?, 
                             webChromeClient = object : WebChromeClient() { override fun onCreateWindow(v: WebView?, d: Boolean, g: Boolean, m: android.os.Message?): Boolean { val h = v?.hitTestResult?.extra.orEmpty(); if (h.startsWith("http")) { noteCand(h); v?.loadUrl(h) }; return false } }
                             webViewClient = object : WebViewClient() {
                                 override fun onLoadResource(v: WebView?, u: String?) { val x = u.orEmpty(); if (!x.startsWith("http") || isNoise(x)) return; paramTarget(x)?.let { post { noteCand(it) } } }
-                                override fun onPageStarted(v: WebView?, u: String?, f: Bitmap?) { val x = u.orEmpty(); curUrl = x; if (hostOf(x) != hostOf(startUrl) && !isGate(x)) noteCand(x) }
-                                override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean { val x = r?.url?.toString().orEmpty(); curUrl = x; if (hostOf(x) != hostOf(startUrl) && !isGate(x)) noteCand(x); return false }
-                                override fun onPageFinished(v: WebView?, u: String?) { val x = u.orEmpty(); curUrl = x; v?.evaluateJavascript("(function(){const o=window.open;window.open=function(u){if(u&&typeof BypassBridge!=='undefined')BypassBridge.onCandidateUrl(String(u));return o.apply(this,arguments);};})();", null); if (hostOf(x) != hostOf(startUrl) && !isGate(x)) noteCand(x) }
+                                override fun onPageStarted(v: WebView?, u: String?, f: Bitmap?) { val x = u.orEmpty(); curUrl = x; noteCand(x) }
+                                override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean { val x = r?.url?.toString().orEmpty(); curUrl = x; noteCand(x); return false }
+                                override fun onPageFinished(v: WebView?, u: String?) { val x = u.orEmpty(); curUrl = x; v?.evaluateJavascript(hookJs, null); noteCand(x) }
                             }
                             loadUrl(startUrl)
                         }
