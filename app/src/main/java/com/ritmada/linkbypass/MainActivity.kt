@@ -1,10 +1,11 @@
 package com.ritmada.linkbypass
 
-import android.annotation.SuppressLint; import android.content.*; import android.graphics.Bitmap; import android.net.Uri; import android.os.Bundle; import android.util.Base64; import android.webkit.*
+import android.annotation.SuppressLint; import android.content.*; import android.graphics.Bitmap; import android.net.Uri; import android.os.Bundle; import android.util.Base64
+import android.webkit.CookieManager; import android.webkit.JavascriptInterface; import android.webkit.WebChromeClient; import android.webkit.WebResourceRequest; import android.webkit.WebSettings; import android.webkit.WebView; import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity; import androidx.activity.compose.*; import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable; import androidx.compose.foundation.layout.*; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*; import androidx.compose.runtime.*; import androidx.compose.ui.Modifier; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.unit.dp; import androidx.compose.ui.viewinterop.AndroidView
-import kotlinx.coroutines.*; import java.io.File; import java.net.*
+import kotlinx.coroutines.*; import java.io.File; import java.net.HttpURLConnection; import java.net.URI; import java.net.URL; import java.net.URLDecoder
 
 private const val UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 private data class Outcome(val url: String = "", val st: String = "Sẵn sàng", val wv: Boolean = false, val start: String = "")
@@ -16,8 +17,7 @@ private fun paramTarget(u: String): String? {
         val raw = uri.getQueryParameter(k)?.trim().orEmpty(); if (raw.isEmpty()) continue
         val dec = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw); if (dec.startsWith("http")) return dec
         val b64 = runCatching { String(Base64.decode(raw, Base64.URL_SAFE or Base64.NO_WRAP)) }.getOrNull(); if (b64?.startsWith("http") == true) return b64
-    }
-    return null
+    }; return null
 }
 private fun captureDest(cur: String, orig: String): String? {
     if (!cur.startsWith("http")) return null; paramTarget(cur)?.let { return it }; if (isGate(cur)) return null
@@ -45,11 +45,9 @@ private suspend fun bypass(init: String): Outcome = withContext(Dispatchers.IO) 
                 if (loc.isNullOrBlank()) res = Outcome(cur, "HTTP $code", true, cur)
                 else { cur = runCatching { URI(cur).resolve(loc).toString() }.getOrDefault(cur); paramTarget(cur)?.let { res = Outcome(it, "Redirect") } }
             } else { body = txt; res = inspectHtml(cur, body) }
-        }
-        res ?: inspectHtml(cur, body)
+        }; res ?: inspectHtml(cur, body)
     } catch (_: Exception) { Outcome(st = "Timeout -> WebView", wv = true, start = cur) }
 }
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(s: Bundle?) {
         super.onCreate(s); runCatching { enableEdgeToEdge() }
@@ -57,7 +55,6 @@ class MainActivity : ComponentActivity() {
         setContent { MaterialTheme { Scaffold(Modifier.fillMaxSize()) { p -> Screen(Modifier.padding(p), log) { runCatching { f.delete() } } } } }
     }
 }
-
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun Screen(mod: Modifier, initLog: String?, clearLog: () -> Unit) {
@@ -88,21 +85,25 @@ private fun Screen(mod: Modifier, initLog: String?, clearLog: () -> Unit) {
                     Button({ val c = wvRef?.url ?: curUrl; if (c.isNotBlank() && !isGate(c)) save(c, "Đã chốt") else st = "Đang ở gate" }) { Text("Chốt URL") }
                     OutlinedButton({ showWv = false; st = "Đóng" }) { Text("Đóng") }
                 }
-                AndroidView(Modifier.fillMaxWidth().height(420.dp), factory = { c ->
-                    WebView(c).apply {
-                        val wv = this; wvRef = wv
-                        settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.javaScriptCanOpenWindowsAutomatically = true; settings.setSupportMultipleWindows(true); settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW; settings.userAgentString = UA
-                        CookieManager.getInstance().apply { setAcceptCookie(true); setAcceptThirdPartyCookies(wv, true) }
-                        addJavascriptInterface(object : Any() { @JavascriptInterface fun onCandidateUrl(u: String) { val x = cleanUrl(u); if (x.startsWith("http") && !isGate(x)) post { save(x, "JS hook") } } }, "BypassBridge")
-                        webChromeClient = object : WebChromeClient() { override fun onCreateWindow(v: WebView?, d: Boolean, g: Boolean, m: android.os.Message?): Boolean { val h = v?.hitTestResult?.extra.orEmpty(); return if (h.startsWith("http") && !isGate(h)) { save(h, "Popup"); true } else false } }
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(v: WebView?, u: String?, f: Bitmap?) { val x = u.orEmpty(); curUrl = x; captureDest(x, startUrl)?.let { save(it, "Xong") } }
-                            override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean { val x = r?.url?.toString().orEmpty(); curUrl = x; val d = captureDest(x, startUrl); return if (d != null) { save(d, "Redirect"); true } else false }
-                            override fun onPageFinished(v: WebView?, u: String?) { val x = u.orEmpty(); curUrl = x; v?.evaluateJavascript("(function(){const o=window.open;window.open=function(u){if(u&&typeof BypassBridge!=='undefined')BypassBridge.onCandidateUrl(String(u));return o.apply(this,arguments);};})();", null); captureDest(x, startUrl)?.let { save(it, "Hoàn tất") } }
+                AndroidView(
+                    factory = { c ->
+                        WebView(c).apply {
+                            val wv = this; wvRef = wv
+                            settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.javaScriptCanOpenWindowsAutomatically = true; settings.setSupportMultipleWindows(true); settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW; settings.userAgentString = UA
+                            CookieManager.getInstance().apply { setAcceptCookie(true); setAcceptThirdPartyCookies(wv, true) }
+                            addJavascriptInterface(object : Any() { @JavascriptInterface fun onCandidateUrl(u: String) { val x = cleanUrl(u); if (x.startsWith("http") && !isGate(x)) post { save(x, "JS hook") } } }, "BypassBridge")
+                            webChromeClient = object : WebChromeClient() { override fun onCreateWindow(v: WebView?, d: Boolean, g: Boolean, m: android.os.Message?): Boolean { val h = v?.hitTestResult?.extra.orEmpty(); return if (h.startsWith("http") && !isGate(h)) { save(h, "Popup"); true } else false } }
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(v: WebView?, u: String?, f: Bitmap?) { val x = u.orEmpty(); curUrl = x; captureDest(x, startUrl)?.let { save(it, "Xong") } }
+                                override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean { val x = r?.url?.toString().orEmpty(); curUrl = x; val d = captureDest(x, startUrl); return if (d != null) { save(d, "Redirect"); true } else false }
+                                override fun onPageFinished(v: WebView?, u: String?) { val x = u.orEmpty(); curUrl = x; v?.evaluateJavascript("(function(){const o=window.open;window.open=function(u){if(u&&typeof BypassBridge!=='undefined')BypassBridge.onCandidateUrl(String(u));return o.apply(this,arguments);};})();", null); captureDest(x, startUrl)?.let { save(it, "Hoàn tất") } }
+                            }
+                            loadUrl(startUrl)
                         }
-                        loadUrl(startUrl)
-                    }
-                }, update = { if (it.url == null && startUrl.isNotBlank()) it.loadUrl(startUrl) })
+                    },
+                    modifier = Modifier.fillMaxWidth().height(420.dp),
+                    update = { if (it.url == null && startUrl.isNotBlank()) it.loadUrl(startUrl) }
+                )
             }
         }
         if (hist.isNotEmpty()) Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), Arrangement.spacedBy(6.dp)) { hist.forEach { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth().clickable { out = it; copy(it, "Đã copy") }.padding(vertical = 4.dp)) } } }
